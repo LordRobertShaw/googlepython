@@ -160,8 +160,23 @@ reap_parallel_results() {
 
   if [ ${#passed_packages[@]} -gt 0 ]; then
     echo ""
-    echo "PASSED PACKAGES:"
-    printf "%s\n" "${passed_packages[@]}" | sort | sed 's/^/- /'
+    echo "=================================================="
+    echo "             LOGS FOR PASSED PACKAGES             "
+    echo "=================================================="
+    for pkg in "${passed_packages[@]}"; do
+      echo "--------------------------------------------------"
+      echo "LOGS FOR PASSED PACKAGE: $pkg"
+      echo "--------------------------------------------------"
+      if [ -n "$KOKORO_ARTIFACTS_DIR" ] && [ -f "$KOKORO_ARTIFACTS_DIR/$pkg/sponge_log.log" ]; then
+        cat "$KOKORO_ARTIFACTS_DIR/$pkg/sponge_log.log"
+      elif [ -f "$LOG_DIR/$pkg.log" ]; then
+        cat "$LOG_DIR/$pkg.log"
+      else
+        echo "Warning: No log file found for passed package $pkg"
+        echo "Expected either $KOKORO_ARTIFACTS_DIR/$pkg/sponge_log.log or $LOG_DIR/$pkg.log"
+      fi
+      echo ""
+    done
   fi
 
   if [ "$failed_count" -gt 0 ]; then
@@ -175,8 +190,11 @@ reap_parallel_results() {
         echo "--------------------------------------------------"
         if [ -n "$KOKORO_ARTIFACTS_DIR" ] && [ -f "$KOKORO_ARTIFACTS_DIR/$pkg/sponge_log.log" ]; then
           cat "$KOKORO_ARTIFACTS_DIR/$pkg/sponge_log.log"
-        else
+        elif [ -f "$LOG_DIR/$pkg.log" ]; then
           cat "$LOG_DIR/$pkg.log"
+        else
+          echo "Warning: No log file found for failed package $pkg"
+          echo "Expected either $KOKORO_ARTIFACTS_DIR/$pkg/sponge_log.log or $LOG_DIR/$pkg.log"
         fi
         echo ""
       fi
@@ -246,6 +264,54 @@ for path in `find 'packages' \
   fi
 done
 
+# --- Ad-hoc Testing Integration ---
+TRIGGER_ADHOC="false"
+if [[ -n "${KOKORO_GITHUB_PULL_REQUEST_NUMBER}" ]]; then
+    echo "Checking for adhoc test label on PR #${KOKORO_GITHUB_PULL_REQUEST_NUMBER}..."
+    headers=(-H "User-Agent: Kokoro")
+    if [[ -n "${GITHUB_TOKEN:-${GH_TOKEN}}" ]]; then
+        headers+=(-H "Authorization: token ${GITHUB_TOKEN:-${GH_TOKEN}}")
+    fi
+    # Hardened curl call with || true to prevent script termination if network fails
+    LABELS_JSON=$(curl -s "${headers[@]}" "https://api.github.com/repos/googleapis/google-cloud-python/issues/${KOKORO_GITHUB_PULL_REQUEST_NUMBER}/labels" || echo "[]")
+
+    # For this prototype:
+    # we use a small inline Python snippet here because parsing JSON in pure Bash is difficult/error-prone,
+    # and we cannot guarantee that tools like 'jq' or 'gh' are installed in the test environment.
+    # Python and its built-in 'json' module are guaranteed to be available in this repository.
+    IS_ADHOC=$(python3 -c "
+import json
+import sys
+try:
+    labels = json.loads(sys.argv[1])
+    if isinstance(labels, list):
+        if any(isinstance(l, dict) and l.get('name') == 'test:adhoc' for l in labels):
+            print('true')
+except Exception:
+    pass
+" "$LABELS_JSON")
+
+    if [[ "$IS_ADHOC" == "true" ]]; then
+        TRIGGER_ADHOC="true"
+        echo "Adhoc test label 'test:adhoc' found!"
+    else
+        echo "Adhoc test label not found or error occurred."
+    fi
+fi
+
+if [[ "$TRIGGER_ADHOC" == "true" ]]; then
+    echo "Running ad-hoc package selection..."
+    source ci/adhoc/adhoc_test_runner.sh
+
+    echo "Deduplicating packages..."
+    # Portable deduplication avoiding 'declare -A' (compatible with older Bash)
+    COMBINED=$(printf "%s\n" "${PACKAGES_TO_TEST[@]}" $ADHOC_PACKAGES | sort -u | grep -v '^$' || true)
+    PACKAGES_TO_TEST=($COMBINED)
+
+    echo "Combined packages to test: ${PACKAGES_TO_TEST[*]}"
+fi
+# --- End Ad-hoc Testing Integration ---
+
 # Parallel Execution Logic
 MAX_JOBS=${MAX_JOBS:-4}
 
@@ -272,21 +338,26 @@ export system_test_script PROJECT_ROOT KOKORO_GFILE_DIR
 # -P "$MAX_JOBS" controls concurrency
 # -I {} replaces {} with the package name
 printf '%s\n' "${PACKAGES_TO_TEST[@]}" \
-  | xargs -P "$MAX_JOBS" -I {} \
+  | xargs -n 1 -P "$MAX_JOBS" \
     bash -c '
-      pkg="$1"
+      pkg="$0"
+      echo "Processing package: $pkg"
       # Determine log location: prefer Sponge artifacts directory if available
       if [ -n "$KOKORO_ARTIFACTS_DIR" ]; then
         pkg_log_dir="$KOKORO_ARTIFACTS_DIR/$pkg"
-        mkdir -p "$pkg_log_dir" || { touch "$LOG_DIR/$pkg.failed"; exit 1; }
+        mkdir -p "$pkg_log_dir" || { echo "Failed to mkdir $pkg_log_dir"; touch "$LOG_DIR/$pkg.failed"; exit 1; }
         log_file="$pkg_log_dir/sponge_log.log"
       else
         log_file="$LOG_DIR/$pkg.log"
       fi
+      echo "Log file for $pkg: $log_file"
 
-      # Run test; if it fails, create a .failed file to signal failure to the reaper
-      run_package_test "$pkg" > "$log_file" 2>&1 || touch "$LOG_DIR/$pkg.failed"
-    ' _ "{}"
+      # EXPERIMENTAL: Added timeout to prevent hanging tests from blocking the whole run.
+      # This is for experimentation only and will be removed in the final design.
+      # We must use "bash -c" because timeout expects an executable, not an exported function.
+      # Using double quotes to avoid breaking the outer single-quoted script.
+      timeout 45m bash -c "run_package_test \"\$1\"" _ "$pkg" > "$log_file" 2>&1 || touch "$LOG_DIR/$pkg.failed"
+    '
 
 reap_parallel_results || RETVAL=1
 
