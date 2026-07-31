@@ -15,17 +15,17 @@
 #
 """A compatibility module for older versions of google-api-core."""
 
+import os
 import json
 
 from typing import Any, Dict, List, Optional, Tuple
 
 from google.api_core import path_template
+from google.api_core.universe import EmptyUniverseError
+from google.auth.exceptions import MutualTLSChannelError
+from google.auth.transport import mtls
 from google.protobuf import json_format
 from urllib.parse import urlparse, urlunparse
-
-from google.auth.exceptions import MutualTLSChannelError
-from google.api_core.universe import EmptyUniverseError
-
 
 DEFAULT_UNIVERSE = "googleapis.com"
 
@@ -143,6 +143,19 @@ def get_universe_domain(
     if not resolved:
         raise EmptyUniverseError()
     return resolved
+
+def should_use_client_cert() -> Optional[bool]:
+    """Returns whether client certificate should be used for mTLS."""
+    if hasattr(mtls, "should_use_client_cert"):
+        return mtls.should_use_client_cert()
+    else:
+        use_client_cert = os.getenv(
+            "GOOGLE_API_USE_CLIENT_CERTIFICATE"
+        ) or os.getenv("CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE")
+
+        if use_client_cert:
+            return use_client_cert.lower() == "true"
+        return None
 
 
 def transcode_request(

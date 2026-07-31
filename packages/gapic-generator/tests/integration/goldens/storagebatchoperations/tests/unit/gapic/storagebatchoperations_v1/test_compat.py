@@ -17,16 +17,18 @@
 
 import json
 import pytest
+import os
 import re
 
 from unittest import mock
 
-from google.protobuf import descriptor_pb2
+import google.auth.transport.mtls
 
+from google.cloud.storagebatchoperations_v1._compat import setup_request_id
 from google.cloud.storagebatchoperations_v1._compat import transcode_request
 from google.cloud.storagebatchoperations_v1 import _compat as universe
-from google.cloud.storagebatchoperations_v1._compat import setup_request_id
 
+from google.protobuf import descriptor_pb2
 from google.auth.exceptions import MutualTLSChannelError
 
 
@@ -224,6 +226,30 @@ def test_get_api_endpoint(
             )
             == expected
         )
+
+
+def test_should_use_client_cert_with_should_use_client_cert():
+    mock_mtls = mock.Mock()
+    mock_mtls.should_use_client_cert.return_value = True
+    with mock.patch(f"{universe.__name__}.mtls", mock_mtls):
+        assert universe.should_use_client_cert() is True
+
+    mock_mtls.should_use_client_cert.return_value = False
+    with mock.patch(f"{universe.__name__}.mtls", mock_mtls):
+        assert universe.should_use_client_cert() is False
+
+
+def test_should_use_client_cert_fallback_env():
+    mock_mtls = mock.Mock(spec=[])
+    with mock.patch(f"{universe.__name__}.mtls", mock_mtls):
+        with mock.patch.dict(os.environ, {"CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE": "true"}, clear=True):
+            assert universe.should_use_client_cert() is True
+
+        with mock.patch.dict(os.environ, {"GOOGLE_API_USE_CLIENT_CERTIFICATE": "false"}, clear=True):
+            assert universe.should_use_client_cert() is False
+
+        with mock.patch.dict(os.environ, {}, clear=True):
+            assert universe.should_use_client_cert() is None
 
 
 class MockRequest:

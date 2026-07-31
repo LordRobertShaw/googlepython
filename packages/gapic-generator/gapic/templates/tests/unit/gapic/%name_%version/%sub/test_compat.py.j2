@@ -12,21 +12,23 @@ Backfill compatibility functions tests being removed from the client layer. #}
 
 import json
 import pytest
+import os
 {% if has_auto_populated_fields %}
 import re
 {% endif %}
 
 from unittest import mock
 
-from google.protobuf import descriptor_pb2
+import google.auth.transport.mtls
 
 {% set package_path = api.naming.module_namespace|join('.') + "." + api.naming.versioned_module_name %}
-from {{package_path}}._compat import transcode_request
-from {{package_path}} import _compat as universe
 {% if has_auto_populated_fields %}
 from {{package_path}}._compat import setup_request_id
 {% endif %}
+from {{package_path}}._compat import transcode_request
+from {{package_path}} import _compat as universe
 
+from google.protobuf import descriptor_pb2
 from google.auth.exceptions import MutualTLSChannelError
 
 
@@ -225,6 +227,29 @@ def test_get_api_endpoint(
             == expected
         )
 
+
+def test_should_use_client_cert_with_should_use_client_cert():
+    mock_mtls = mock.Mock()
+    mock_mtls.should_use_client_cert.return_value = True
+    with mock.patch(f"{universe.__name__}.mtls", mock_mtls):
+        assert universe.should_use_client_cert() is True
+
+    mock_mtls.should_use_client_cert.return_value = False
+    with mock.patch(f"{universe.__name__}.mtls", mock_mtls):
+        assert universe.should_use_client_cert() is False
+
+
+def test_should_use_client_cert_fallback_env():
+    mock_mtls = mock.Mock(spec=[])
+    with mock.patch(f"{universe.__name__}.mtls", mock_mtls):
+        with mock.patch.dict(os.environ, {"CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE": "true"}, clear=True):
+            assert universe.should_use_client_cert() is True
+
+        with mock.patch.dict(os.environ, {"GOOGLE_API_USE_CLIENT_CERTIFICATE": "false"}, clear=True):
+            assert universe.should_use_client_cert() is False
+
+        with mock.patch.dict(os.environ, {}, clear=True):
+            assert universe.should_use_client_cert() is None
 
 {% if has_auto_populated_fields %}
 
